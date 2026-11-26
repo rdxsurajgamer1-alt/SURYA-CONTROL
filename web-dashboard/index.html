@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="hi"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SURYA CONNECT</title>
+<style>
+:root{--bg:#0b0d1a;--card:#151933;--t:#e8eaff;--b:#4f7cff;--p:#9b5cff}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--t)}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:linear-gradient(90deg,var(--b),var(--p))}
+h1{margin:0;font-size:20px}main{padding:16px;max-width:900px;margin:auto}
+button{background:linear-gradient(90deg,var(--b),var(--p));color:#fff;border:0;border-radius:10px;padding:12px 16px;font-size:15px;margin:4px 4px 0 0}
+button.g{background:#2a2f55}.card{background:var(--card);border-radius:14px;padding:16px;margin:12px 0;animation:f .3s}
+@keyframes f{from{opacity:0;transform:translateY(8px)}}
+.on{color:#4ade80}.off{color:#f87171}img{width:36px;height:36px;border-radius:50%;vertical-align:middle;margin-right:8px}
+.hide{display:none}
+</style></head><body>
+<header><h1>SURYA CONNECT</h1><div id="who"></div></header>
+<main>
+<div id="login" class="card"><p>अपने Google account से Sign in करें (वही account जो Android app में है)।</p>
+<button id="in">Sign in with Google</button></div>
+<div id="app" class="hide"><h2>My Devices</h2><div id="viewer" class="card hide"><b>Screen Mirroring</b> <span id="st"></span><br>
+<canvas id="scr" style="max-width:100%;border-radius:10px;margin-top:8px"></canvas><br>
+<button class="g" id="stopm">Stop viewing</button></div>
+<div id="list"></div><button class="g" id="out">Sign out</button></div>
+<p id="err" class="off"></p>
+</main>
+<script type="module">
+import {firebaseConfig} from "./firebase-config.js";
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,GoogleAuthProvider,signInWithPopup,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,collection,onSnapshot,doc,updateDoc,deleteDoc} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const $=id=>document.getElementById(id), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
+let unsub=null,devs=[],uid=null;
+$("in").onclick=()=>signInWithPopup(auth,new GoogleAuthProvider()).catch(e=>$("err").textContent=e.message);
+$("out").onclick=()=>signOut(auth);
+onAuthStateChanged(auth,u=>{
+  if(unsub){unsub();unsub=null}
+  $("login").classList.toggle("hide",!!u);$("app").classList.toggle("hide",!u);
+  if(!u){$("who").innerHTML="";return}
+  uid=u.uid;
+  $("who").innerHTML=`<img src="${esc(u.photoURL)}" alt="">${esc(u.email)}`;
+  unsub=onSnapshot(collection(db,"users",u.uid,"devices"),s=>{devs=s.docs.map(d=>({id:d.id,...d.data()}));draw()},e=>$("err").textContent=e.message);
+});
+const isOn=d=>d.online&&d.lastActive&&(Date.now()-d.lastActive.toMillis())<90000;
+function draw(){
+  $("list").innerHTML=devs.length?"":"<p>कोई device नहीं मिला। Android app में Sign in करें।</p>";
+  devs.forEach(d=>{
+    const on=isOn(d),el=document.createElement("div");el.className="card";
+    el.innerHTML=`<b>${esc(d.name)}</b> <span class="${on?"on":"off"}">● ${on?"Online":"Offline"}</span><br>
+    Model: ${esc(d.model)} · Android ${esc(d.androidVersion)} · App ${esc(d.appVersion)}<br>
+    Battery: ${esc(d.battery)}% · Account: ${esc(d.account)}<br>
+    Last active: ${d.lastActive?d.lastActive.toDate().toLocaleString():"-"}<br>
+    <button class="m">Mirror</button><button class="g r">Rename</button><button class="g x">Remove</button>`;
+    el.querySelector(".m").onclick=()=>mirror(d.id);
+    el.querySelector(".r").onclick=()=>{const n=prompt("नया नाम",d.name);if(n)updateDoc(doc(db,"users",uid,"devices",d.id),{name:n})};
+    el.querySelector(".x").onclick=()=>{if(confirm("Device हटाएँ?"))deleteDoc(doc(db,"users",uid,"devices",d.id))};
+    $("list").appendChild(el);
+  });
+}
+setInterval(draw,15000);
+let ws=null;
+function stopMirror(){if(ws){const w=ws;ws=null;w.close()}$("viewer").classList.add("hide")}
+$("stopm").onclick=stopMirror;
+async function mirror(id){
+  let url=prompt("Server URL (जैसे https://xxxx.onrender.com)",localStorage.getItem("server")||"");
+  if(!url)return;localStorage.setItem("server",url);
+  stopMirror();
+  try{
+    const token=await auth.currentUser.getIdToken();
+    const me=ws=new WebSocket(url.replace(/^http/,"ws").replace(/\/$/,"")+"/ws?role=viewer&deviceId="+encodeURIComponent(id));
+    me.onopen=()=>me.send(JSON.stringify({token}));
+    me.onmessage=async e=>{
+      if(typeof e.data==="string"){$("st").textContent="जुड़ा - फ़ोन में Start mirroring दबाएँ";return}
+      const b=await createImageBitmap(e.data),c=$("scr");c.width=b.width;c.height=b.height;c.getContext("2d").drawImage(b,0,0);$("st").textContent="● Live";
+    };
+    me.onclose=()=>{if(ws===me)$("st").textContent="बंद / connect नहीं हुआ"};
+    $("st").textContent="जुड़ रहा है...";$("viewer").classList.remove("hide");
+  }catch(e){$("err").textContent=e.message}
+}
+</script></body></html>
