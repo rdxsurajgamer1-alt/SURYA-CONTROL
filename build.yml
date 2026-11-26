@@ -1,0 +1,81 @@
+name: Build SURYA CONNECT
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  extract:
+    # ZIP को GitHub खुद extract करके repository में files रख देता है (एक बार)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract uploaded ZIP
+        run: |
+          if ls SURYA_CONNECT*.zip >/dev/null 2>&1; then
+            mkdir /tmp/x && unzip -q SURYA_CONNECT*.zip -d /tmp/x
+            rm -f SURYA_CONNECT*.zip
+            rsync -a --exclude='.github' /tmp/x/SURYA-CONNECT/ ./
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add -A
+            git commit -m "Extract project files"
+            git push
+          else
+            echo "ZIP नहीं मिला - extract की ज़रूरत नहीं"
+          fi
+  android:
+    needs: extract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref_name }}" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Create google-services.json from secret
+        env:
+          GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GS" ]; then echo "ERROR: GitHub Secret GOOGLE_SERVICES_JSON नहीं मिला (README देखें)"; exit 1; fi
+          echo "$GS" > android-app/app/google-services.json
+      - name: Build debug APK
+        working-directory: android-app
+        run: gradle assembleDebug --stacktrace
+      - name: Unit tests
+        working-directory: android-app
+        run: gradle testDebugUnitTest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SuryaConnect-debug-apk
+          path: android-app/app/build/outputs/apk/debug/*.apk
+  backend-check:
+    needs: extract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref_name }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: cd backend && npm install && node --check server.js
+  web:
+    needs: extract
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.ref_name }}" }
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: web-dashboard }
+      - id: d
+        uses: actions/deploy-pages@v4
